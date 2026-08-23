@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Accessible T9</title>
+<style>
+  :root {
+    --bg: #0e1116;
+    --panel: #161b23;
+    --key: #232b36;
+    --key-hover: #33465c;
+    --key-active: #4a7fb5;
+    --accent: #6fb3ff;
+    --text: #f2f5f8;
+    --dim: #7d8794;
+    --gap: 1.1vh;
+    --radius: 1.4vh;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    overflow: hidden;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+  }
+
+  #app {
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap);
+    padding: var(--gap);
+  }
+
+  /* ---------- top: text field + language ---------- */
+  header {
+    flex: 0 0 16%;
+    display: flex;
+    gap: var(--gap);
+    min-height: 0;
+  }
+  #out {
+    flex: 1;
+    background: var(--panel);
+    border-radius: var(--radius);
+    padding: 1.4vh 2vh;
+    font-size: 4.4vh;
+    line-height: 1.25;
+    overflow: hidden;
+    /* pre-wrap, and not flex: as flex items the text and the pending word are
+       separate boxes, and the space between them gets trimmed away. */
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  #out .caret {
+    color: var(--accent);
+    border-bottom: 0.5vh solid var(--accent);
+  }
+  #out .raw { color: var(--dim); letter-spacing: 0.1em; }
+  #out .empty { color: var(--dim); }
+
+  #copy, #speak { flex: 0 0 16%; }
+
+  /* ---------- candidates ---------- */
+  #cands {
+    flex: 0 0 12%;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: var(--gap);
+    min-height: 0;
+  }
+  #cands .slot.empty-slot {
+    background: #131820;
+    cursor: default;
+    pointer-events: none;
+  }
+  #cands .slot.chosen { outline: 0.45vh solid var(--accent); outline-offset: -0.45vh; }
+
+  /* ---------- keypad ----------
+     Columns 1–3 are a real phone keypad (1–9, then * 0 #). Column 4 holds the
+     utility keys, styled apart so the phone block reads as one unit. */
+  #pad {
+    flex: 1 1 auto;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    grid-template-rows: repeat(4, 1fr);
+    gap: var(--gap);
+    min-height: 0;
+  }
+
+  /* ---------- buttons ---------- */
+  button {
+    font-family: inherit;
+    color: var(--text);
+    background: var(--key);
+    border: none;
+    border-radius: var(--radius);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4vh;
+    padding: 0.5vh;
+    overflow: hidden;
+    transition: background 90ms linear;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:hover { background: var(--key-hover); }
+  button:active, button.flash { background: var(--key-active); }
+  button:focus-visible { outline: 0.5vh solid var(--accent); outline-offset: -0.5vh; }
+
+  .key .digit { font-size: 4.8vh; font-weight: 650; line-height: 1; }
+  .key .letters { font-size: 2.5vh; letter-spacing: 0.14em; color: var(--dim); text-transform: uppercase; }
+  .key.action { background: #2b2233; }
+  .key.action:hover { background: #43354f; }
+  .key.action .digit { font-size: 3vh; line-height: 1.15; }
+  /* Delete all is guarded by a confirm, but it should never be mistaken for the
+     other two delete keys sitting directly above it. */
+  .key.danger { background: #3a2328; }
+  .key.danger:hover { background: #5c3138; }
+  .key.lang .digit { font-size: 4.4vh; font-weight: 750; letter-spacing: 0.05em; }
+  .key.on { background: var(--key-active); }
+  .key.on .letters { color: rgba(255, 255, 255, 0.85); }
+
+  /* Key 1 carries no letters, as on a phone. Nothing to press, so it takes no
+     hits — a stray gaze lands on inert space rather than doing something. */
+  .key.inert { opacity: 0.4; pointer-events: none; }
+
+  .slot { font-size: 3.6vh; font-weight: 550; }
+  .slot.pick { font-size: 5vh; font-weight: 700; text-transform: uppercase; }
+
+  .ctrl { font-size: 2.7vh; font-weight: 600; }
+  .ctrl .sub { font-size: 2vh; color: var(--dim); font-weight: 400; text-align: center; }
+  .ctrl.on { background: var(--key-active); }
+  .ctrl.on .sub { color: rgba(255, 255, 255, 0.85); }
+
+  /* ---------- confirm modal ----------
+     Covers the whole screen so nothing behind it can be hit by mistake, and the
+     two choices are separated by a wide dead zone. Anything that lands outside a
+     button — including that gap — cancels, so only a deliberate hit clears. */
+  #modal {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    background: rgba(6, 8, 11, 0.95);
+    display: flex;
+    flex-direction: column;
+    padding: 3vh 3vw;
+    gap: 2vh;
+  }
+  #modal[hidden] { display: none; }
+  #modal-title {
+    flex: 0 0 auto;
+    font-size: 6.5vh;
+    font-weight: 650;
+    text-align: center;
+  }
+  #modal-actions {
+    flex: 1 1 auto;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10vw;
+    min-height: 0;
+  }
+  .mbtn { font-size: 7.5vh; font-weight: 700; gap: 2vh; }
+  .mbtn .msub { font-size: 2.8vh; font-weight: 400; opacity: 0.75; }
+  .mbtn.cancel { background: #26333f; }
+  .mbtn.cancel:hover { background: #3a5468; }
+  .mbtn.confirm { background: #6d2a2a; }
+  .mbtn.confirm:hover { background: #9c3b3b; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div id="out" role="textbox" aria-live="polite" aria-label="Composed text"></div>
+    <button id="copy" class="ctrl" aria-label="Copy text to clipboard">
+      <span>Copy</span><span class="sub">to clipboard</span>
+    </button>
+    <button id="speak" class="ctrl" aria-label="Speak text">
+      <span>Speak</span><span class="sub">read aloud</span>
+    </button>
+  </header>
+
+  <div id="cands" role="group" aria-label="Word suggestions"></div>
+  <div id="pad"></div>
+</div>
+
+<div id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" hidden>
+  <div id="modal-title">Clear all text?</div>
+  <div id="modal-actions">
+    <button id="modal-cancel" class="mbtn cancel" aria-label="Cancel, keep the text">
+      Cancel<span class="msub">keep the text</span>
+    </button>
+    <button id="modal-confirm" class="mbtn confirm" aria-label="Clear all text">
+      Clear<span class="msub">delete everything</span>
+    </button>
+  </div>
+</div>
+
+<script src="dict-shared.js"></script>
+<script src="dict-en.js"></script>
+<script src="dict-nl.js"></script>
+<script>
+(() => {
+  "use strict";
+
+  const KEYS = { 2:"abc", 3:"def", 4:"ghi", 5:"jkl", 6:"mno", 7:"pqrs", 8:"tuv", 9:"wxyz" };
+  const PUNCT = [".", ",", "?", "!", "'"];
+  const SLOTS = 5;
+
+  // Accented letters fold onto their base key (Dutch é ë ï ö ü, etc.)
+  const FOLD = { "á":"a","à":"a","ä":"a","â":"a","é":"e","è":"e","ë":"e","ê":"e",
+                 "í":"i","ì":"i","ï":"i","î":"i","ó":"o","ò":"o","ö":"o","ô":"o",
+                 "ú":"u","ù":"u","ü":"u","û":"u","ç":"c","ñ":"n" };
+
+  const LETTER_DIGIT = {};
+  for (const [d, letters] of Object.entries(KEYS)) {
+    for (const ch of letters) LETTER_DIGIT[ch] = d;
+  }
+
+  /** Digit code for a word. Non-letters (hyphens, apostrophes) are skipped, so
+   *  phrase entries like "thank-you" are typed as one continuous code. */
+  function codeOf(word) {
+    let out = "";
+    for (const raw of word.toLowerCase()) {
+      const ch = FOLD[raw] || raw;
+      const d = LETTER_DIGIT[ch];
+      if (d) out += d;
+    }
+    return out;
+  }
+
+  const SHARED = window.T9_DICT_SHARED || [];
+
+  const LANGS = {
+    en: { label: "EN", voice: "en-GB", words: window.T9_DICT_EN || [] },
+    nl: { label: "NL", voice: "nl-NL", words: window.T9_DICT_NL || [] },
+  };
+
+  // Pre-index each dictionary: [{ w, code }] in frequency order, deduped.
+  // Shared entries (names etc.) come last so language words win equal codes.
+  for (const cfg of Object.values(LANGS)) {
+    const seen = new Set();
+    cfg.index = [];
+    for (const w of cfg.words.concat(SHARED)) {
+      const key = w.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const code = codeOf(w);
+      if (code) cfg.index.push({ w, code });   // keep source casing (proper names)
+    }
+  }
+
+  const state = {
+    text: "",        // committed text
+    digits: "",      // pending T9 key sequence
+    cands: [],       // current suggestions
+    sel: 0,          // chosen suggestion index
+    lang: localStorage.getItem("t9-lang") === "nl" ? "nl" : "en",
+    spell: false,    // spell mode: keys expand into single letters
+    pick: null,      // active picker: a digit key, or "punct"
+    modal: false,    // confirm modal is up; input behind it is blocked
+    openWord: false, // the next letter continues the current word, not a new one
+  };
+
+  /* ---------------- prediction ---------------- */
+
+  function lookup(seq) {
+    if (!seq) return [];
+    const exact = [], longer = [];
+    for (const e of LANGS[state.lang].index) {
+      if (!e.code.startsWith(seq)) continue;
+      (e.code.length === seq.length ? exact : longer).push(e.w);
+    }
+    return exact.concat(longer).slice(0, SLOTS);
+  }
+
+  function refresh() {
+    state.cands = lookup(state.digits);
+    if (state.sel >= state.cands.length) state.sel = 0;
+    render();
+  }
+
+  /* ---------------- text building ---------------- */
+
+  const display = (w) => w.replace(/-/g, " ");
+
+  // Capitalise after sentence-ending punctuation or at the very start.
+  function shouldCapitalise() {
+    const t = state.text;
+    if (!t.trim()) return true;
+    return /[.!?]\s*$/.test(t);
+  }
+
+  /** A new word carries its own leading space, rather than each finished word
+   *  leaving a trailing one. That way the text never ends in an invisible space
+   *  that Back one has to be spent on before it starts deleting letters. */
+  function spaceBefore() {
+    return state.text !== "" && !state.openWord && !/\s$/.test(state.text);
+  }
+
+  function appendWord(word) {
+    let w = display(word);
+    if (shouldCapitalise()) w = w.charAt(0).toUpperCase() + w.slice(1);
+    state.text += (spaceBefore() ? " " : "") + w;
+    state.digits = "";
+    state.sel = 0;
+    state.openWord = false;
+  }
+
+  /** Accept whatever is pending (used when a literal char interrupts a T9 word).
+   *  Leaves the word open, since the character about to arrive extends it. */
+  function flushPending() {
+    if (!state.digits) return;
+    if (state.cands.length) {
+      appendWord(state.cands[state.sel]);
+      state.openWord = true;
+    } else {
+      state.digits = "";     // nothing matched, so nothing was added and no word is open
+      state.sel = 0;
+    }
+  }
+
+  /** After editing committed text, a letter at the end means we are mid-word. */
+  function syncOpenWord() {
+    state.openWord = /[\p{L}'-]$/u.test(state.text);
+  }
+
+  /** The word being typed, as it will be inserted. Null when nothing matches the
+   *  keys pressed so far, in which case the raw keys are shown instead. */
+  function pendingWord() {
+    if (!state.digits) return "";
+    if (!state.cands.length) return null;
+    const w = display(state.cands[state.sel]);
+    return shouldCapitalise() ? w.charAt(0).toUpperCase() + w.slice(1) : w;
+  }
+
+  /** Everything on screen, including the word in progress. Used by Speak and Copy. */
+  function fullText() {
+    const w = pendingWord();
+    return state.text + (w ? (spaceBefore() ? " " : "") + w : "");
+  }
+
+  /* ---------------- actions ---------------- */
+
+  function openPicker(which) {
+    state.pick = which;
+    state.sel = 0;
+    render();
+  }
+
+  function pressDigit(d) {
+    if (state.spell) { openPicker(d); return; }
+    state.pick = null;
+    state.digits += d;
+    state.sel = 0;
+    refresh();
+  }
+
+  function pressCandidate(i) {
+    if (state.pick) {                       // picker mode: slots hold characters
+      const chars = state.pick === "punct" ? PUNCT : KEYS[state.pick].split("");
+      const ch = chars[i];
+      if (!ch) return;
+      flushPending();
+      if (state.pick === "punct") {
+        // Punctuation hugs the preceding word and closes it.
+        state.text = state.text.replace(/\s+$/, "") + ch;
+        state.openWord = ch === "'";       // an apostrophe stays inside the word
+      } else {
+        if (spaceBefore()) state.text += " ";
+        state.text += shouldCapitalise() ? ch.toUpperCase() : ch;
+        state.openWord = true;             // more letters of this word may follow
+      }
+      state.pick = null;   // close the picker; next key opens a fresh one
+      render();
+      return;
+    }
+    if (i >= state.cands.length) return;
+    state.sel = i;
+    appendWord(state.cands[i]);
+    refresh();
+  }
+
+  function pressSpace() {
+    if (state.pick) { state.pick = null; render(); return; }
+    if (state.digits) {
+      if (!state.cands.length) return;      // nothing to accept; keep the keys
+      appendWord(state.cands[state.sel]);
+    } else if (state.text && !/\s$/.test(state.text)) {
+      state.text += " ";                    // an explicit extra gap
+      state.openWord = false;
+    }
+    refresh();
+  }
+
+  function backOne() {
+    if (state.pick) { state.pick = null; render(); return; }
+    if (state.digits) {
+      state.digits = state.digits.slice(0, -1);
+      state.sel = 0;
+    } else {
+      state.text = state.text.slice(0, -1);
+      syncOpenWord();
+    }
+    refresh();
+  }
+
+  function backWord() {
+    if (state.pick) { state.pick = null; render(); return; }
+    if (state.digits) {
+      state.digits = "";
+      state.sel = 0;
+    } else {
+      state.text = state.text.replace(/\s+$/, "").replace(/[^\s]+$/, "").replace(/\s+$/, "");
+      state.openWord = false;   // a whole word went, so the next one starts fresh
+
+    }
+    refresh();
+  }
+
+  /* ---------------- rendering ---------------- */
+
+  const padEl = document.getElementById("pad");
+  const candsEl = document.getElementById("cands");
+  const outEl = document.getElementById("out");
+  const copyBtn = document.getElementById("copy");
+
+  function makeKey({ cls, main, sub, onPress, label }) {
+    const b = document.createElement("button");
+    b.className = cls;
+    b.setAttribute("aria-label", label || main);
+    const m = document.createElement("span");
+    m.className = "digit";
+    m.textContent = main;
+    b.appendChild(m);
+    if (sub) {
+      const s = document.createElement("span");
+      s.className = "letters";
+      s.textContent = sub;
+      b.appendChild(s);
+    }
+    b.addEventListener("click", onPress);
+    return b;
+  }
+
+  /* Phone keypad in columns 1–3, utility keys in column 4. Positions are fixed so
+     gaze targets never move. */
+  const LAYOUT = [
+    { id: "1",    main: "1",            cls: "key inert", label: "1, no letters" },
+    { id: "2" },
+    { id: "3" },
+    { id: "del-char", main: "⌫ Delete character", cls: "key action",
+      label: "Delete character", press: backOne },
+
+    { id: "4" },
+    { id: "5" },
+    { id: "6" },
+    { id: "del-word", main: "⌫ Delete word", cls: "key action",
+      label: "Delete word", press: backWord },
+
+    { id: "7" },
+    { id: "8" },
+    { id: "9" },
+    { id: "del-all",  main: "⌫ Delete all",  cls: "key danger",
+      label: "Delete all text", press: openModal },
+
+    // Bottom row, as on a phone: symbols, space, input mode.
+    { id: "star",  main: "✱", sub: ". , ?", cls: "key", label: "Symbols",
+      press: () => openPicker("punct") },
+    { id: "0",     main: "0", sub: "␣ space", cls: "key",
+      label: "Space, accepts the highlighted word", press: pressSpace },
+    { id: "hash",  main: "#", sub: "T9",    cls: "key", label: "Input mode: T9 or spell out",
+      press: toggleSpell },
+    { id: "lang",  main: "EN", sub: "language", cls: "key action lang",
+      label: "Switch language", press: toggleLang },
+  ];
+
+  const padBtns = {};
+
+  function buildPad() {
+    padEl.textContent = "";
+    for (const k of LAYOUT) {
+      const letters = KEYS[k.id];
+      const btn = makeKey({
+        cls: k.cls || "key",
+        main: k.main || k.id,
+        sub: k.sub || letters,
+        label: k.label || `Key ${k.id}: ${letters.split("").join(" ")}`,
+        onPress: k.press || (() => pressDigit(k.id)),
+      });
+      padBtns[k.id] = btn;
+      padEl.appendChild(btn);
+    }
+  }
+
+  function renderCands() {
+    candsEl.textContent = "";
+    const picking = state.pick !== null;
+    const items = picking
+      ? (state.pick === "punct" ? PUNCT : KEYS[state.pick].split(""))
+      : state.cands;
+
+    for (let i = 0; i < SLOTS; i++) {
+      const b = document.createElement("button");
+      const has = i < items.length;
+      b.className = "slot" + (picking ? " pick" : "") +
+                    (has ? "" : " empty-slot") +
+                    (has && i === state.sel ? " chosen" : "");
+      b.textContent = has ? display(items[i]) : "";
+      if (has) {
+        b.setAttribute("aria-label", items[i]);
+        b.addEventListener("click", () => pressCandidate(i));
+      } else {
+        b.setAttribute("aria-hidden", "true");
+        b.tabIndex = -1;
+      }
+      candsEl.appendChild(b);
+    }
+  }
+
+  function renderOut() {
+    outEl.textContent = "";
+    if (!state.text && !state.digits) {
+      const p = document.createElement("span");
+      p.className = "empty";
+      p.textContent = state.lang === "nl" ? "Begin met typen…" : "Start typing…";
+      outEl.appendChild(p);
+      return;
+    }
+    // The leading space sits outside the span, so it is not underlined.
+    outEl.appendChild(document.createTextNode(
+      state.text + (state.digits && spaceBefore() ? " " : "")));
+    if (state.digits) {
+      const w = pendingWord();
+      const s = document.createElement("span");
+      if (w !== null) {
+        s.className = "caret";
+        s.textContent = w;
+      } else {
+        s.className = "raw";
+        s.textContent = state.digits;   // no match yet — show the raw keys
+      }
+      outEl.appendChild(s);
+    }
+  }
+
+  function render() {
+    renderOut();
+    renderCands();
+    padBtns.lang.querySelector(".digit").textContent = LANGS[state.lang].label;
+    // Left alone while the "copied" confirmation is still showing.
+    if (!copyTimer) copyBtn.querySelector(".sub").textContent = COPY_SUB[state.lang];
+    // # shows the active input mode, the way a phone does.
+    padBtns.hash.classList.toggle("on", state.spell);
+    padBtns.hash.querySelector(".letters").textContent = state.spell ? "abc" : "T9";
+  }
+
+  /* ---------------- controls ---------------- */
+
+  function toggleLang() {
+    state.lang = state.lang === "en" ? "nl" : "en";
+    localStorage.setItem("t9-lang", state.lang);
+    document.documentElement.lang = state.lang;
+    state.pick = null;
+    refresh();
+  }
+
+  document.getElementById("speak").addEventListener("click", speakText);
+
+  const COPY_SUB = { en: "to clipboard", nl: "naar klembord" };
+  let copyTimer = null;
+
+  copyBtn.addEventListener("click", async () => {
+    const words = fullText();
+    if (!words.trim()) return;
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(words);
+      ok = true;
+    } catch {
+      ok = legacyCopy(words);   // clipboard API blocked (older browser, or no permission)
+    }
+    copyBtn.querySelector(".sub").textContent = ok
+      ? (state.lang === "nl" ? "gekopieerd" : "copied")
+      : (state.lang === "nl" ? "mislukt" : "failed");
+    copyBtn.classList.toggle("on", ok);
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyTimer = null;
+      copyBtn.querySelector(".sub").textContent = COPY_SUB[state.lang];
+      copyBtn.classList.remove("on");
+    }, 2000);
+  });
+
+  function legacyCopy(words) {
+    const ta = document.createElement("textarea");
+    ta.value = words;
+    ta.setAttribute("aria-hidden", "true");
+    ta.style.cssText = "position:fixed;top:-100vh;left:0;opacity:0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+
+  /** # key: T9 prediction ⇄ spelling letters out one at a time. */
+  function toggleSpell() {
+    state.spell = !state.spell;
+    if (state.spell) flushPending();
+    state.pick = null;
+    refresh();
+  }
+
+  function speakText() {
+    const words = fullText();
+    if (!words.trim() || !window.speechSynthesis) return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(words);
+    u.lang = LANGS[state.lang].voice;
+    const v = speechSynthesis.getVoices().find((x) => x.lang.startsWith(state.lang));
+    if (v) u.voice = v;
+    speechSynthesis.speak(u);
+  }
+
+  // Clear is confirmed through a full-screen modal — an accidental gaze hit must
+  // never wipe the message.
+  const modalEl = document.getElementById("modal");
+  const modalTitleEl = document.getElementById("modal-title");
+  const cancelBtn = document.getElementById("modal-cancel");
+
+  const MODAL_TEXT = {
+    en: { title: "Delete all text?", cancel: "Cancel", cancelSub: "keep the text",
+          confirm: "Delete all", confirmSub: "delete everything" },
+    nl: { title: "Alle tekst verwijderen?", cancel: "Annuleren", cancelSub: "tekst behouden",
+          confirm: "Alles verwijderen", confirmSub: "alles wordt gewist" },
+  };
+
+  function openModal() {
+    const t = MODAL_TEXT[state.lang];
+    modalTitleEl.textContent = t.title;
+    setModalBtn(cancelBtn, t.cancel, t.cancelSub, `${t.cancel}, ${t.cancelSub}`);
+    setModalBtn(document.getElementById("modal-confirm"), t.confirm, t.confirmSub, `${t.confirm}: ${t.confirmSub}`);
+    state.modal = true;
+    modalEl.hidden = false;
+    cancelBtn.focus();   // safe default if a physical keyboard is in use
+  }
+
+  function setModalBtn(btn, main, sub, label) {
+    btn.textContent = main;
+    const s = document.createElement("span");
+    s.className = "msub";
+    s.textContent = sub;
+    btn.appendChild(s);
+    btn.setAttribute("aria-label", label);
+  }
+
+  function closeModal() {
+    state.modal = false;
+    modalEl.hidden = true;
+  }
+
+  cancelBtn.addEventListener("click", closeModal);
+
+  // The backdrop and the dead zone between the buttons both cancel.
+  modalEl.addEventListener("click", (e) => {
+    if (e.target === modalEl || e.target.id === "modal-actions" || e.target === modalTitleEl) closeModal();
+  });
+
+  document.getElementById("modal-confirm").addEventListener("click", () => {
+    state.text = "";
+    state.digits = "";
+    state.sel = 0;
+    state.pick = null;
+    state.spell = false;
+    state.openWord = false;
+    closeModal();
+    refresh();
+  });
+
+  /* ---------------- physical keyboard (for testing) ---------------- */
+
+  document.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (state.modal) {
+      // Nothing types through the modal, and Enter never confirms a destructive
+      // action — Escape cancels, otherwise it has to be chosen on screen.
+      if (e.key === "Escape") { closeModal(); e.preventDefault(); }
+      return;
+    }
+    if (KEYS[e.key]) { pressDigit(e.key); e.preventDefault(); return; }
+    switch (e.key) {
+      case " ":
+      case "0": pressSpace(); e.preventDefault(); break;
+      case "Backspace": e.shiftKey ? backWord() : backOne(); e.preventDefault(); break;
+      case "*": openPicker("punct"); e.preventDefault(); break;
+      case "#": toggleSpell(); e.preventDefault(); break;
+      case "1": break;   // no letters, as on a phone
+      case "Escape": state.pick = null; render(); break;
+      case "Enter":
+        state.pick !== null ? pressCandidate(state.sel) : pressSpace();
+        e.preventDefault();
+        break;
+      case "ArrowRight":
+      case "ArrowLeft": {
+        const n = state.pick !== null
+          ? (state.pick === "punct" ? PUNCT.length : KEYS[state.pick].length)
+          : state.cands.length;
+        if (!n) break;
+        state.sel = (state.sel + (e.key === "ArrowRight" ? 1 : n - 1)) % n;
+        render();
+        e.preventDefault();
+        break;
+      }
+    }
+  });
+
+  document.documentElement.lang = state.lang;
+  buildPad();
+  refresh();
+  if (window.speechSynthesis) speechSynthesis.getVoices(); // warm the voice list
+})();
+</script>
+</body>
+</html>
