@@ -1,4 +1,16 @@
-# Accessible T9
+# What is this?
+
+I have a friend who is an ALS patient, who primarily uses an eye-tracking computer for communication. The user has to look at letters on a QWERTY keyboard for input, and stare at the virtual key for a moment for it to be typed. The eye-tracking computer struggles with changes in light, and has trouble resolving to the individual key.
+
+This proof-of-concept uses T9 instead of a QWERTY keyboard, so the EVM (Error Vector Magnitude) is huge compared to the QWERTY keyboard.
+
+# AI Usage
+
+The whole thing is written by Claude Code. It was meant to be built very quickly as a proof-of-concept. Of course, pull requests to correct code issues are welcome.
+
+The LLM wrote the rest of this.
+
+# Detailed Description
 
 Predictive T9 text entry for an eye-tracking computer. Runs fully offline in the
 browser — no build step, no server, no network. Open `index.html`.
